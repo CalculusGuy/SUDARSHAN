@@ -1,7 +1,8 @@
 # main.py
-# SUDARSHAN — Enterprise DAST Engine
+# SUDARSHAN — Enterprise DAST Engine with Validation
 # Author: Nilanjan Chowdhury
 # GitHub: github.com/CalculusGuy/SUDARSHAN
+
 import os
 import sys
 import json
@@ -10,6 +11,7 @@ import logging
 import warnings
 from urllib.parse import urlparse
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from datetime import datetime
 
 import urllib3
 from colorama import init, Fore, Style
@@ -18,26 +20,18 @@ from crawler.crawler import crawl
 from engine.engine import test_url, test_form
 from reporter.reporter import generate_json_report, generate_html_report
 
-# Suppress all TLS warnings globally (clean output)
 urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 warnings.filterwarnings("ignore", category=urllib3.exceptions.InsecureRequestWarning)
 
 init(autoreset=True)
 
-# Directory the script itself lives in — used to resolve rules/ regardless
-# of the current working directory the user launches SUDARSHAN from.
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 
-# Configure logging with color support
 logging.basicConfig(
     level=logging.INFO,
     format=f"{Fore.CYAN}[%(levelname)s]{Style.RESET_ALL} %(message)s",
 )
 log = logging.getLogger("sudarshan")
-
-# ============================================================
-# ASCII LOGO — DRAGON
-# ============================================================
 
 BANNER = f"""
 {Fore.CYAN}{Style.BRIGHT}
@@ -76,13 +70,8 @@ BANNER = f"""
 {Style.RESET_ALL}
 """
 
-# ============================================================
-# LOAD RULES
-# ============================================================
 
 def load_rules():
-    """Load detection rules from rules/dast_rules.json, resolved relative
-    to this script's location so it works regardless of the caller's cwd."""
     rules_path = os.path.join(SCRIPT_DIR, "rules", "dast_rules.json")
     try:
         with open(rules_path, "r") as f:
@@ -97,13 +86,8 @@ def load_rules():
         log.error(f"{Fore.RED}Rules file is not valid JSON: {e}")
         return []
 
-# ============================================================
-# VALIDATION
-# ============================================================
 
 def validate_target(target: str) -> str:
-    """Ensure the target has an explicit scheme; fail fast with a clear
-    error instead of an obscure exception deep inside the crawler."""
     parsed = urlparse(target)
     if parsed.scheme not in ("http", "https") or not parsed.netloc:
         log.error(
@@ -113,84 +97,35 @@ def validate_target(target: str) -> str:
         sys.exit(1)
     return target
 
-# ============================================================
-# ARGPARSE CLI
-# ============================================================
 
 def parse_args():
     parser = argparse.ArgumentParser(
-        description="SUDARSHAN — Enterprise DAST Engine",
+        description="SUDARSHAN — Enterprise DAST Engine with Validation",
         epilog="Example: python3 main.py --target https://example.com --threads 20 --poc"
     )
-    parser.add_argument(
-        "--target", "-t",
-        required=True,
-        help="Target URL to scan (e.g., https://example.com)"
-    )
-    parser.add_argument(
-        "--threads", "-th",
-        type=int,
-        default=10,
-        help="Number of worker threads for concurrent testing (default: 10)"
-    )
-    parser.add_argument(
-        "--report", "-r",
-        choices=["json", "html", "both"],
-        default="both",
-        help="Report format (default: both)"
-    )
-    parser.add_argument(
-        "--report-dir",
-        default="reports",
-        help="Directory to save reports (default: reports)"
-    )
-    parser.add_argument(
-        "--max-pages", "-m",
-        type=int,
-        default=10,
-        help="Maximum number of pages to crawl (default: 10)"
-    )
-    parser.add_argument(
-        "--poc", "-p",
-        action="store_true",
-        help="Generate Proof-of-Concept scripts for confirmed vulnerabilities"
-    )
-    parser.add_argument(
-        "--poc-dir",
-        default="pocs",
-        help="Directory to save PoC scripts (default: pocs)"
-    )
-    parser.add_argument(
-        "--insecure", "-k",
-        action="store_true",
-        help="Disable TLS certificate verification (INSECURE — off by default)"
-    )
-    parser.add_argument(
-        "--timeout",
-        type=float,
-        default=10.0,
-        help="Per-request timeout in seconds (default: 10)"
-    )
+    parser.add_argument("--target", "-t", required=True, help="Target URL to scan")
+    parser.add_argument("--threads", "-th", type=int, default=10)
+    parser.add_argument("--report", "-r", choices=["json", "html", "both"], default="both")
+    parser.add_argument("--report-dir", default="reports")
+    parser.add_argument("--max-pages", "-m", type=int, default=10)
+    parser.add_argument("--poc", "-p", action="store_true")
+    parser.add_argument("--poc-dir", default="pocs")
+    parser.add_argument("--insecure", "-k", action="store_true")
+    parser.add_argument("--timeout", type=float, default=10.0)
+    parser.add_argument("--no-validate", action="store_true")
     args = parser.parse_args()
 
     if args.threads < 1:
         parser.error("--threads must be >= 1")
     if args.max_pages < 1:
         parser.error("--max-pages must be >= 1")
-
     return args
 
-# ============================================================
-# THREADED SCAN HELPERS
-# ============================================================
 
 def run_url_tests(pages, rules, threads):
-    """Test crawled URLs concurrently across a thread pool instead of
-    silently truncating to the first few pages."""
     findings = []
     if not pages:
         return findings
-
     with ThreadPoolExecutor(max_workers=threads) as pool:
         future_to_page = {pool.submit(test_url, page, rules): page for page in pages}
         for future in as_completed(future_to_page):
@@ -204,16 +139,13 @@ def run_url_tests(pages, rules, threads):
                 log.warning(f"{Fore.YELLOW}Error testing {page}: {e}")
     return findings
 
+
 def run_form_tests(forms, rules, target, threads):
-    """Test discovered forms concurrently, same rationale as run_url_tests."""
     findings = []
     if not forms:
         return findings
-
     with ThreadPoolExecutor(max_workers=threads) as pool:
-        future_to_form = {
-            pool.submit(test_form, form, rules, target): form for form in forms
-        }
+        future_to_form = {pool.submit(test_form, form, rules, target): form for form in forms}
         for future in as_completed(future_to_form):
             form = future_to_form[future]
             try:
@@ -222,14 +154,69 @@ def run_form_tests(forms, rules, target, threads):
                     findings.extend(result)
                 log.info(f"{Fore.WHITE}Tested form: {form.get('action', '<unknown>')}")
             except Exception as e:
-                log.warning(
-                    f"{Fore.YELLOW}Error testing form {form.get('action', '<unknown>')}: {e}"
-                )
+                log.warning(f"{Fore.YELLOW}Error testing form {form.get('action', '<unknown>')}: {e}")
     return findings
 
-# ============================================================
-# MAIN
-# ============================================================
+
+def validate_findings(findings, timeout=10, verify=False):
+    """
+    Run all findings through the validation engine.
+    Phase 3 is a real second-pass confirmation now (validator.py independently
+    re-fetches for 6 rules) — it can both elevate and downgrade Phase 2's verdict.
+    """
+    if not findings:
+        return []
+
+    try:
+        from validator.validator import FindingValidator
+        validator = FindingValidator(timeout=timeout, verify=verify)
+    except ImportError as e:
+        log.warning(f"{Fore.YELLOW}Validator module not available: {e}")
+        return findings
+
+    validated = []
+    total = len(findings)
+
+    print(f"\n{Fore.YELLOW}[*] Phase 3: Validating {total} findings...")
+
+    for idx, finding in enumerate(findings, 1):
+        vuln_name = finding.get("rule", "Unknown Vulnerability")
+
+        try:
+            result = validator.validate(finding)
+            finding["validation"] = result.to_dict()
+
+            # Always honor Phase 3's decision — it can confirm, keep unverified,
+            # or downgrade a Phase 2 CONFIRMED that it couldn't independently reproduce.
+            finding["confirmed"] = result.is_confirmed()
+            finding["confidence_pct"] = result.confidence
+
+            if finding.get("confirmed"):
+                print(f"{Fore.GREEN}  ✅ [{idx}/{total}] CONFIRMED: {vuln_name} "
+                      f"(Confidence: {result.confidence}%)")
+            else:
+                print(f"{Fore.YELLOW}  ⚠️ [{idx}/{total}] UNVERIFIED: {vuln_name} "
+                      f"(Confidence: {result.confidence}%)")
+
+            validated.append(finding)
+        except Exception as e:
+            log.error(f"{Fore.RED}Validation error for {vuln_name}: {str(e)[:100]}")
+            finding["validation"] = {
+                "status": "ERROR",
+                "confidence": 0,
+                "evidence": [f"Validation error: {str(e)[:100]}"],
+            }
+            # An error means Phase 3 couldn't verify anything — don't let a
+            # stale Phase 2 confirmed=True survive a verification failure.
+            finding["confirmed"] = False
+            validated.append(finding)
+
+    confirmed = [f for f in validated if f.get("confirmed", False)]
+    print(f"\n{Fore.GREEN}[+] Validation complete: {len(confirmed)} confirmed, "
+          f"{len(validated) - len(confirmed)} unverified/error")
+
+    return validated
+
 
 def main():
     args = parse_args()
@@ -240,9 +227,8 @@ def main():
     generate_poc_flag = args.poc
     poc_dir = args.poc_dir
     report_dir = args.report_dir
+    skip_validation = args.no_validate
 
-    # TLS warnings are already suppressed globally above.
-    # But if the user explicitly asks for insecure, log it once.
     if args.insecure:
         log.warning(f"{Fore.YELLOW}TLS certificate verification is DISABLED (--insecure).")
 
@@ -256,6 +242,7 @@ def main():
     print(f"{Fore.CYAN}[*] Report Format: {report_format} -> {report_dir}/")
     print(f"{Fore.CYAN}[*] Max Pages: {max_pages}")
     print(f"{Fore.CYAN}[*] TLS Verification: {'DISABLED' if args.insecure else 'enabled'}")
+    print(f"{Fore.CYAN}[*] Validation Engine: {'DISABLED' if skip_validation else 'ENABLED'}")
     if generate_poc_flag:
         print(f"{Fore.CYAN}[*] PoC Generation: Enabled (Directory: {poc_dir})")
     print()
@@ -289,7 +276,12 @@ def main():
             f"Proceeding to report {len(findings)} findings collected so far."
         )
 
-    print(f"\n{Fore.YELLOW}[*] Phase 3: Generating reports...")
+    if not skip_validation and findings:
+        findings = validate_findings(findings, timeout=args.timeout, verify=not args.insecure)
+    elif skip_validation:
+        print(f"\n{Fore.YELLOW}[*] Validation skipped (--no-validate). All findings marked as potential.")
+
+    print(f"\n{Fore.YELLOW}[*] Phase 4: Generating reports...")
     try:
         if report_format in ["json", "both"]:
             generate_json_report(findings, target, out_dir=report_dir)
@@ -298,7 +290,6 @@ def main():
     except Exception as e:
         log.error(f"{Fore.RED}Report generation failed: {e}")
 
-    # --- PoC Generation ---
     if generate_poc_flag and findings:
         confirmed_findings = [f for f in findings if f.get("confirmed", False)]
         if confirmed_findings:
@@ -308,17 +299,47 @@ def main():
                 print(f"\n{Fore.GREEN}[+] PoC scripts generated: {len(poc_files)}")
                 for f in poc_files:
                     print(f"{Fore.CYAN}  - {f}")
+            except ImportError:
+                poc_files = []
+                for idx, finding in enumerate(confirmed_findings, 1):
+                    poc_file = os.path.join(
+                        poc_dir,
+                        f"poc_{idx}_{finding.get('rule', 'vuln').replace(' ', '_')}.txt"
+                    )
+                    with open(poc_file, "w") as pf:
+                        pf.write("SUDARSHAN PoC - Confirmed Vulnerability\n")
+                        pf.write("=" * 50 + "\n\n")
+                        pf.write(f"Vulnerability: {finding.get('rule', 'Unknown')}\n")
+                        pf.write(f"Severity: {finding.get('severity', 'Unknown')}\n")
+                        pf.write(f"URL: {finding.get('url', 'N/A')}\n")
+                        pf.write(f"Parameter: {finding.get('parameter', 'N/A')}\n")
+                        pf.write(f"Confidence: {finding.get('confidence_pct', 0)}%\n\n")
+                        pf.write("Validation Evidence:\n")
+                        for ev in finding.get("validation", {}).get("evidence", []):
+                            pf.write(f"  - {ev}\n")
+                        pf.write("\nPoC Command:\n")
+                        pf.write(f"  {finding.get('validation', {}).get('poc_command', 'Manual verification required')}\n")
+                    poc_files.append(poc_file)
+                print(f"\n{Fore.GREEN}[+] PoC scripts generated: {len(poc_files)}")
+                for f in poc_files:
+                    print(f"{Fore.CYAN}  - {f}")
             except Exception as e:
                 log.error(f"{Fore.RED}PoC generation failed: {e}")
         else:
             print(f"\n{Fore.YELLOW}[+] No confirmed vulnerabilities found. PoC generation skipped.")
 
-    print(f"\n{Fore.GREEN}[+] Scan complete! Found {len(findings)} vulnerabilities.")
+    confirmed_count = len([f for f in findings if f.get("confirmed", False)])
+    unverified_count = len([f for f in findings if not f.get("confirmed", False)])
+
+    print(f"\n{Fore.GREEN}[+] Scan complete!")
+    print(f"{Fore.CYAN}  - Total findings: {len(findings)}")
+    print(f"{Fore.GREEN}  - Confirmed: {confirmed_count}")
+    print(f"{Fore.YELLOW}  - Unverified: {unverified_count}")
     print(f"{Fore.CYAN}[+] Reports saved to {report_dir}/")
     print(f"{Fore.GREEN}[+] SUDARSHAN — Cuts through web vulnerabilities.")
 
-    # Non-zero exit on findings makes SUDARSHAN usable as a CI/CD gate.
-    sys.exit(1 if findings else 0)
+    sys.exit(1 if confirmed_count > 0 else 0)
+
 
 if __name__ == "__main__":
     try:
