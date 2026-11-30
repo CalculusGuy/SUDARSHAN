@@ -1,6 +1,6 @@
 <div align="center">
 
-# SUDARSHAN
+# SUDARSHAN v3.5
 
 ### Enterprise DAST Engine for Modern Web Applications
 
